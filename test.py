@@ -31,7 +31,12 @@ class ScratchModelTests(unittest.TestCase):
                             for p in model.parameters()))
 
     def test_api_health_contract(self):
-        from backend.app import health
+        try:
+            from backend.app import health
+        except ModuleNotFoundError as exc:
+            if exc.name in {"cv2", "fastapi", "multipart"}:
+                self.skipTest(f"API dependency not installed in this environment: {exc.name}")
+            raise
         result = health()
         self.assertIn(result["status"], {"ok", "model_unavailable"})
         self.assertIn("device", result)
