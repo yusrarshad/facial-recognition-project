@@ -7,7 +7,8 @@ A classroom-scale facial verification and identification project built with a **
 - `LFW_Facial_Recognition_Scratch_CNN.ipynb`: complete Colab training/evaluation notebook.
 - `backend/model.py`: CNN architecture shared with the saved checkpoint.
 - `backend/app.py`: local FastAPI API for enrollment, image, video, and webcam-frame recognition.
-- `frontend/`: HTML, CSS, and JavaScript interface.
+- `streamlit_app.py`: primary Streamlit interface for enrollment and image/video/camera-capture recognition.
+- `frontend/`: existing HTML, CSS, and JavaScript interface, retained as an optional alternative.
 - `test.py`: small CPU smoke checks; does not train or claim accuracy.
 - `requirements.txt`: Python package list.
 - `.gitignore`: excludes downloaded data, trained weights, enrollment galleries, and private images.
@@ -55,13 +56,13 @@ Then start the API:
 uvicorn backend.app:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000/docs` to inspect the API. Start the frontend in a second terminal:
+Open `http://127.0.0.1:8000/docs` to inspect the API. Start the Streamlit interface in a second terminal:
 
 ```bash
-python -m http.server 5500 --directory frontend
+streamlit run streamlit_app.py
 ```
 
-Open `http://127.0.0.1:5500`. The page calls the local API at `http://127.0.0.1:8000`. Webcam access requires browser permission and is only requested after pressing **Start webcam**.
+Open the local URL printed by Streamlit (usually `http://localhost:8501`). The app calls the local FastAPI service at `http://127.0.0.1:8000`. It supports enrollment photos, image recognition, sampled video recognition, and one webcam still capture per request. Streamlit's built-in camera input captures a still image; the retained optional HTML interface supports repeated webcam checks with overlays. To use that alternative, run `python -m http.server 5500 --directory frontend` in another terminal and open `http://127.0.0.1:5500`.
 
 ## API routes
 
@@ -71,7 +72,7 @@ Open `http://127.0.0.1:5500`. The page calls the local API at `http://127.0.0.1:
 - `POST /recognize`: multipart image; returns face boxes, candidate scores, and match/Unknown decisions.
 - `POST /recognize/video`: multipart video; samples frames at the configured stride.
 
-The detector is OpenCV's Haar cascade. It detects/crops faces; it is not a pretrained face recognition model. Input photos from ordinary cameras may differ from LFW's aligned crops, so recognition can be unreliable without suitable cropping and lighting.
+The Streamlit UI is the recommended frontend. The detector is OpenCV's Haar cascade. It detects/crops faces; it is not a pretrained face recognition model. Input photos from ordinary cameras may differ from LFW's aligned crops, so recognition can be unreliable without suitable cropping and lighting.
 
 The threshold is selected on validation data in the notebook. The API reads it from `models/config.json`; do not tune it on final test data. Similarity scores are not calibrated probabilities. The gallery uses local embeddings, stored in the ignored `models/gallery.json` file.
 
