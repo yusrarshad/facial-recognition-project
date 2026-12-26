@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LFW Scratch CNN Face Recognition</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <p class="eyebrow">PYTORCH · LFW · LOCAL DEMO</p>
+      <h1>Face recognition</h1>
+      <p>Enroll people into a local gallery, then test image, video, or webcam input.</p>
+      <div id="serviceStatus" class="status" role="status">Checking local API…</div>
+    </header>
+
+    <section class="card enrollment">
+      <div>
+        <p class="eyebrow">GALLERY</p>
+        <h2>Enroll a person</h2>
+        <p class="muted">Use a clear photo with one visible face. Images and embeddings stay on your computer.</p>
+      </div>
+      <form id="enrollForm">
+        <label>Person's name <input id="personName" name="name" maxlength="80" required placeholder="e.g. Alex"></label>
+        <label>Face photos <input id="enrollFiles" type="file" accept="image/*" multiple required></label>
+        <button type="submit">Enroll selected photos</button>
+      </form>
+      <p id="enrollMessage" class="message" aria-live="polite"></p>
+      <div class="gallery-line"><strong>Gallery:</strong> <span id="galleryNames">Loading…</span></div>
+    </section>
+
+    <section class="card">
+      <div class="section-heading">
+        <div><p class="eyebrow">RECOGNIZE</p><h2>Choose an input</h2></div>
+        <nav class="tabs" aria-label="Recognition input">
+          <button class="tab active" data-panel="imagePanel">Image</button>
+          <button class="tab" data-panel="videoPanel">Video</button>
+          <button class="tab" data-panel="cameraPanel">Webcam</button>
+        </nav>
+      </div>
+
+      <div id="imagePanel" class="panel">
+        <label>Upload an image <input id="imageFile" type="file" accept="image/*"></label>
+        <div class="preview-wrap"><img id="imagePreview" alt="Selected image preview"><canvas id="imageOverlay"></canvas></div>
+        <button id="recognizeImage" disabled>Recognize faces</button>
+        <pre id="imageResult" class="result" aria-live="polite">Select an image to begin.</pre>
+      </div>
+
+      <div id="videoPanel" class="panel hidden">
+        <label>Upload a video <input id="videoFile" type="file" accept="video/*"></label>
+        <p class="muted">The API samples every few frames. Large videos may take a while.</p>
+        <button id="recognizeVideo" disabled>Analyze video</button>
+        <pre id="videoResult" class="result" aria-live="polite">Select a video to begin.</pre>
+      </div>
+
+      <div id="cameraPanel" class="panel hidden">
+        <div class="camera-actions">
+          <button id="startCamera">Start webcam</button>
+          <button id="stopCamera" class="secondary" disabled>Stop</button>
+          <label class="interval">Check every
+            <select id="cameraInterval"><option value="1">1 sec</option><option value="2" selected>2 sec</option><option value="4">4 sec</option></select>
+          </label>
+        </div>
+        <video id="cameraVideo" autoplay muted playsinline></video>
+        <canvas id="cameraCanvas" class="hidden"></canvas>
+        <pre id="cameraResult" class="result" aria-live="polite">Camera access begins only after you press Start webcam.</pre>
+      </div>
+    </section>
+
+    <footer>Local classroom demo. Recognition quality depends on the model trained in Colab and on suitable face crops.</footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
