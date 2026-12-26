@@ -62,7 +62,10 @@
             <select id="cameraInterval"><option value="1">1 sec</option><option value="2" selected>2 sec</option><option value="4">4 sec</option></select>
           </label>
         </div>
-        <video id="cameraVideo" autoplay muted playsinline></video>
+        <div class="camera-preview">
+          <video id="cameraVideo" autoplay muted playsinline></video>
+          <canvas id="cameraOverlay"></canvas>
+        </div>
         <canvas id="cameraCanvas" class="hidden"></canvas>
         <pre id="cameraResult" class="result" aria-live="polite">Camera access begins only after you press Start webcam.</pre>
       </div>
