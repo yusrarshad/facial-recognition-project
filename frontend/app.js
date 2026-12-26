@@ -77,7 +77,11 @@ $("imageFile").addEventListener("change", () => {
   const file = $("imageFile").files[0];
   $("recognizeImage").disabled = !file;
   $("imageResult").textContent = file ? "Ready to recognize." : "Select an image to begin.";
-  if (!file) { $("imagePreview").removeAttribute("src"); $("previewWrap"); return; }
+  if (!file) {
+    $("imagePreview").removeAttribute("src");
+    document.querySelector(".preview-wrap").style.display = "none";
+    return;
+  }
   $("imagePreview").src = URL.createObjectURL(file);
   document.querySelector(".preview-wrap").style.display = "block";
 });
@@ -143,10 +147,27 @@ async function captureCamera() {
   try {
     const video = $("cameraVideo"), canvas = $("cameraCanvas");
     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    const overlay = $("cameraOverlay");
+    overlay.width = canvas.width; overlay.height = canvas.height;
     canvas.getContext("2d").drawImage(video,0,0);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve,"image/jpeg",0.85));
     const data = await postFile("/recognize",new File([blob],"webcam.jpg",{type:"image/jpeg"}));
     $("cameraResult").textContent = JSON.stringify(data,null,2);
+    const overlay = $("cameraOverlay"), ctx = overlay.getContext("2d");
+    ctx.clearRect(0,0,overlay.width,overlay.height);
+    ctx.lineWidth = Math.max(2,overlay.width/300);
+    ctx.font = `bold ${Math.max(14,overlay.width/40)}px sans-serif`;
+    for (const item of data.results) {
+      const [x,y,w,h] = item.box;
+      ctx.strokeStyle = item.matched ? "#22d3a7" : "#ff7b62";
+      ctx.strokeRect(x,y,w,h);
+      const label = item.name + (item.score == null ? "" : ` · ${item.score.toFixed(3)}`);
+      const size = Math.max(14,overlay.width/40);
+      ctx.font = `bold ${size}px sans-serif`;
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.fillRect(x,Math.max(0,y-size-8),ctx.measureText(label).width+10,size+8);
+      ctx.fillStyle = "#10201e"; ctx.fillText(label,x+5,Math.max(size,y-6));
+    }
   } catch (error) { showError("cameraResult",error); }
   finally { cameraBusy = false; }
 }
@@ -155,6 +176,8 @@ $("stopCamera").addEventListener("click",() => {
   clearInterval(cameraTimer);
   if (cameraStream) cameraStream.getTracks().forEach((track) => track.stop());
   cameraStream = null; $("cameraVideo").srcObject = null;
+  const overlay = $("cameraOverlay");
+  overlay.getContext("2d").clearRect(0,0,overlay.width,overlay.height);
   $("startCamera").disabled = false; $("stopCamera").disabled = true;
   $("cameraResult").textContent = "Webcam stopped.";
 });
