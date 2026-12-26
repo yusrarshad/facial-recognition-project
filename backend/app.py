@@ -9,6 +9,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -205,17 +206,23 @@ async def enroll(name: str = Form(...), file: UploadFile = File(...)) -> dict[st
 
 @app.post("/recognize")
 async def recognize(file: UploadFile = File(...)) -> dict[str, Any]:
+    started = time.perf_counter()
     _require_model()
     image = _decode_image(await _read_upload(file, MAX_IMAGE_BYTES))
     boxes = _find_faces(image)
     results = []
     for box in boxes:
         results.append({"box": box, **_match(_embed_crop(image, box))})
-    return {"faces_found": len(boxes), "threshold": recognition_threshold, "results": results}
+    return {"faces_found": len(boxes),
+            "message": None if boxes else "No face detected in this image.",
+            "threshold": recognition_threshold,
+            "processing_ms": round((time.perf_counter() - started) * 1000, 2),
+            "results": results}
 
 
 @app.post("/recognize/video")
 async def recognize_video(file: UploadFile = File(...)) -> dict[str, Any]:
+    started = time.perf_counter()
     _require_model()
     data = await _read_upload(file, MAX_VIDEO_BYTES)
     suffix = Path(file.filename or "upload.mp4").suffix or ".mp4"
@@ -239,8 +246,10 @@ async def recognize_video(file: UploadFile = File(...)) -> dict[str, Any]:
                 results.append({"frame": frame_index, "faces": faces})
             frame_index += 1
         cap.release()
-        return {"sampled_frames": len(results), "frame_stride": FRAME_STRIDE,
-                "results": results}
+        elapsed = max(time.perf_counter() - started, 1e-9)
+        return {"sampled_frames": len(results), "decoded_frames": frame_index,
+                "frame_stride": FRAME_STRIDE, "processing_seconds": round(elapsed, 3),
+                "sampled_fps": round(len(results) / elapsed, 2), "results": results}
     finally:
         if temp_path and os.path.exists(temp_path):
             os.unlink(temp_path)
