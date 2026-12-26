@@ -153,7 +153,7 @@ async function captureCamera() {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve,"image/jpeg",0.85));
     const data = await postFile("/recognize",new File([blob],"webcam.jpg",{type:"image/jpeg"}));
     $("cameraResult").textContent = JSON.stringify(data,null,2);
-    const overlay = $("cameraOverlay"), ctx = overlay.getContext("2d");
+    const ctx = overlay.getContext("2d");
     ctx.clearRect(0,0,overlay.width,overlay.height);
     ctx.lineWidth = Math.max(2,overlay.width/300);
     ctx.font = `bold ${Math.max(14,overlay.width/40)}px sans-serif`;
