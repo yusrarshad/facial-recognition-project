@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local data and model artifacts (never commit LFW or trained weights)
+models/*.pth
+models/*.pt
+models/*.json
+models/gallery*
+data/
+lfw_*
+
+# Private enrollment photos and exports
+private_faces/
+enrollments/
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.avi
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.vscode/
