@@ -260,7 +260,6 @@ if mode == "Live webcam":
         def live_camera():
             import cv2
 
-            preview = st.empty()
             camera = st.session_state.get("_face_camera")
             if camera is None or not camera.isOpened():
                 camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
