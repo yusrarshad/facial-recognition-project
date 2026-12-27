@@ -74,11 +74,13 @@ def _load_artifacts() -> None:
         input_height, input_width = int(shape[0]), int(shape[1])
         train_mean = float(checkpoint.get("train_mean", cfg.get("train_mean", 0.5)))
         train_std = float(checkpoint.get("train_std", cfg.get("train_std", 0.25)))
-        # The old 0.50 cutoff accepted unrelated faces too easily, especially
-        # when the gallery had only one enrolled identity. Keep a conservative
-        # floor; it can be raised per machine with FACE_MATCH_THRESHOLD.
+        # The old 0.50 cutoff accepted unrelated faces too easily, while 0.80
+        # rejected some genuine video frames. For the current 9-photo gallery,
+        # leave-one-out genuine top-2 similarity had a 5th percentile near
+        # 0.734, so use 0.72 as a provisional floor. Raise it per machine with
+        # FACE_MATCH_THRESHOLD after checking genuine and impostor examples.
         configured_threshold = float(cfg.get("identification_threshold", 0.5))
-        requested_threshold = float(os.getenv("FACE_MATCH_THRESHOLD", "0.80"))
+        requested_threshold = float(os.getenv("FACE_MATCH_THRESHOLD", "0.72"))
         recognition_threshold = max(configured_threshold, requested_threshold)
         model = FaceEmbeddingNet(int(cfg.get("embedding_dim", 128)), len(class_ids)).to(device)
         model.load_state_dict(checkpoint["model_state_dict"])
