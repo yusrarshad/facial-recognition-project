@@ -74,13 +74,11 @@ def _load_artifacts() -> None:
         input_height, input_width = int(shape[0]), int(shape[1])
         train_mean = float(checkpoint.get("train_mean", cfg.get("train_mean", 0.5)))
         train_std = float(checkpoint.get("train_std", cfg.get("train_std", 0.25)))
-        # The old 0.50 cutoff accepted unrelated faces too easily, while 0.80
-        # rejected some genuine video frames. For the current 9-photo gallery,
-        # leave-one-out genuine top-2 similarity had a 5th percentile near
-        # 0.734, so use 0.72 as a provisional floor. Raise it per machine with
-        # FACE_MATCH_THRESHOLD after checking genuine and impostor examples.
+        # Calibrate this floor from the current 4-photo gallery: leave-one-out
+        # mean cosine across the other three genuine references ranged from
+        # 0.605 to 0.735. This remains provisional until impostor clips are tested.
         configured_threshold = float(cfg.get("identification_threshold", 0.5))
-        requested_threshold = float(os.getenv("FACE_MATCH_THRESHOLD", "0.72"))
+        requested_threshold = float(os.getenv("FACE_MATCH_THRESHOLD", "0.60"))
         recognition_threshold = max(configured_threshold, requested_threshold)
         model = FaceEmbeddingNet(int(cfg.get("embedding_dim", 128)), len(class_ids)).to(device)
         model.load_state_dict(checkpoint["model_state_dict"])
@@ -152,26 +150,34 @@ def _embed_crop(image: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray
 
 
 def _match(embedding: np.ndarray) -> dict[str, Any]:
-    # Give each identity one score, using its two closest photos if available.
+    # Score against every enrolled photo so two accidental near-matches cannot
+    # outweigh disagreement with the rest of a person's references.
     scores = []
     for name, vectors in gallery.items():
         if vectors:
             similarities = np.asarray(vectors) @ embedding
-            scores.append((float(np.mean(np.sort(similarities)[-2:])), name))
+            score = float(similarities.mean())
+            support_cutoff = 0.55
+            support = int(np.count_nonzero(similarities >= support_cutoff))
+            required_support = max(1, int(np.ceil(len(similarities) * 0.75)))
+            scores.append((score, name, support, required_support, len(similarities)))
     if not scores:
         return {"name": "Unknown", "score": None, "matched": False, "reason": "Empty gallery"}
     scores.sort(reverse=True)
-    score, name = scores[0]
-    runner_score, runner_name = scores[1] if len(scores) > 1 else (None, None)
+    score, name, support, required_support, reference_count = scores[0]
+    runner_score, runner_name = (scores[1][0], scores[1][1]) if len(scores) > 1 else (None, None)
     margin = score - runner_score if runner_score is not None else None
     reason = None
     if score < recognition_threshold:
         reason = "Below similarity threshold"
+    elif support < required_support:
+        reason = "Enrolled photos do not agree"
     elif margin is not None and margin < 0.05:
         reason = "Two identities scored too closely"
     return {"name": name if reason is None else "Unknown", "score": score,
             "matched": reason is None, "reason": reason,
-            "candidate": name, "runner_up": runner_name, "margin": margin}
+            "candidate": name, "runner_up": runner_name, "margin": margin,
+            "reference_support": support, "reference_count": reference_count}
 
 
 def _persist_gallery() -> None:
