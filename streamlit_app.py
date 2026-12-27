@@ -1,58 +1,65 @@
-"""Streamlit UI for FastAPI enrollment, image/video recognition, and live webcam boxes."""
+"""Streamlit UI for the local FastAPI face recognition service."""
 from __future__ import annotations
 
 import io
-import os
-import tempfile
-import time
 from typing import Any
 
-import cv2
-import numpy as np
 import requests
 import streamlit as st
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
-try:
-    import av
-    from streamlit_webrtc import VideoProcessorBase, webrtc_streamer
-    WEBRTC_IMPORT_ERROR = None
-except ImportError as exc:
-    av = None
-    VideoProcessorBase = object
-    webrtc_streamer = None
-    WEBRTC_IMPORT_ERROR = str(exc)
+import time
 
-st.set_page_config(page_title="LFW Face Recognition", page_icon="👤", layout="wide")
-st.title("LFW Scratch CNN Face Recognition")
-st.caption("Local classroom demo · PyTorch model trained from scratch · FastAPI backend")
-
+st.set_page_config(page_title="Face Studio", layout="wide")
+st.markdown("""
+<style>
+.block-container {max-width:1080px;padding-top:3rem}
+h1,h2,h3 {letter-spacing:-.035em}
+[data-testid="stSidebar"] {border-right:1px solid #2c3b49}
+[data-testid="stSidebar"] [role="radiogroup"] {gap:5px}
+[data-testid="stSidebar"] [role="radiogroup"] label {padding:9px 14px;border-radius:10px;width:100%}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:#21413f;color:#80f2d8}
+[data-testid="stFileUploaderDropzone"] {border:1px dashed #537082;padding:24px;border-radius:14px}
+[data-testid="stBaseButton-primary"] {color:#08211f;font-weight:700}
+.brand {font-size:23px;font-weight:750;letter-spacing:-.7px;margin-bottom:22px}
+.brand span {color:#50ddbe}
+.kicker {color:#61d9bf;letter-spacing:2px;font-size:11px;font-weight:700}
+</style>
+""", unsafe_allow_html=True)
 with st.sidebar:
-    st.header("Local API")
-    api_base = st.text_input("FastAPI URL", value="http://127.0.0.1:8000").strip().rstrip("/")
-    try:
-        health_response = requests.get(f"{api_base}/health", timeout=4)
-        health_response.raise_for_status()
-        health = health_response.json()
-        if health.get("status") == "ok":
-            st.success(f"Ready · {health.get('device')} · {health.get('gallery_people', 0)} enrolled")
-            st.caption(f"Validation threshold: {health.get('threshold')}")
-            if health.get("gallery_people", 0) == 0:
-                st.warning("Gallery is empty. Use Enroll Me once before expecting your name.")
-        else:
-            st.error(health.get("model_error") or "Model is not loaded. Check the models folder.")
-    except requests.RequestException as exc:
-        health = {}
-        st.error("Cannot reach FastAPI. Start the backend on port 8000.")
-        st.caption(str(exc))
+    st.markdown('<div class="brand"><span>?</span> Face Studio</div>', unsafe_allow_html=True)
+    mode = st.radio("Workspace", ["Enrol", "Gallery", "Image", "Video", "Live webcam"])
     st.divider()
-    st.caption("Face photos and gallery embeddings are sent/stored locally. Do not commit them.")
+    api_base = "http://127.0.0.1:8000"
+    try:
+        response = requests.get(api_base + "/health", timeout=4)
+        response.raise_for_status()
+        health = response.json()
+        if health["status"] != "ok":
+            st.error(health.get("model_error") or "Model unavailable")
+            st.button("Retry")
+            st.stop()
+    except requests.RequestException:
+        st.error("Waiting for the local API on port 8000. Start it with Start.bat.")
+        st.button("Retry")
+        st.stop()
+    st.caption("?  Model ready  �  " + health["device"].upper())
+    count = st.empty()
+    count.metric("Enrolled people", health["gallery_people"])
+    st.caption(f"Cosine similarity � {health['threshold']:.2f}")
+    if mode == "Live webcam":
+        camera_index = st.selectbox("Camera index", [0,1,2])
+        skip = st.slider("Recognize every Nth frame", 2, 4, 3)
+    st.caption("Local demo � Use photos with permission. Matches can be wrong.")
+
+st.markdown('<div class="kicker">FACE STUDIO &nbsp; / &nbsp; WORKSPACE</div>', unsafe_allow_html=True)
+st.title({"Enrol":"Enrol a person", "Gallery":"Face gallery", "Image":"Image recognition",
+          "Video":"Video recognition", "Live webcam":"Live webcam"}[mode])
 
 def post_upload(path: str, uploaded: Any, extra: dict[str, str] | None = None) -> dict[str, Any]:
     if uploaded is None:
         raise ValueError("Choose or capture a file first.")
-    files = {"file": (getattr(uploaded, "name", "capture.jpg"),
-                      uploaded.getvalue(), getattr(uploaded, "type", None) or "application/octet-stream")}
+    files = {"file": (uploaded.name, uploaded.getvalue(), uploaded.type or "application/octet-stream")}
     try:
         response = requests.post(f"{api_base}{path}", files=files, data=extra or {}, timeout=180)
         payload = response.json()
@@ -64,212 +71,201 @@ def post_upload(path: str, uploaded: Any, extra: dict[str, str] | None = None) -
         raise RuntimeError(payload.get("detail", f"Request failed ({response.status_code})"))
     return payload
 
-def draw_boxes(image: Image.Image, results: list[dict[str, Any]]) -> Image.Image:
-    image = image.convert("RGB").copy()
+def show_annotated(image_bytes: bytes, results: list[dict[str, Any]]) -> None:
+    image = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
     draw = ImageDraw.Draw(image)
-    width = max(3, image.width // 250)
     for item in results:
-        x, y, w, h = map(int, item["box"])
+        x, y, w, h = item["box"]
         color = "#16a085" if item.get("matched") else "#e05b45"
-        draw.rectangle((x, y, x + w, y + h), outline=color, width=width)
+        draw.rectangle((x, y, x + w, y + h), outline=color, width=max(2, image.width // 300))
         score = item.get("score")
         label = item.get("name", "Unknown")
         if score is not None:
-            label += f" · {score:.3f}"
-        draw.rectangle((x, max(0, y - 24), x + max(80, len(label) * 8), y), fill=color)
-        draw.text((x + 4, max(1, y - 21)), label, fill="white")
-    return image
+            label += f" � {score:.3f}"
+        draw.text((x + 3, max(0, y - 20)), label, fill=color, stroke_width=1, stroke_fill="white")
+    st.image(image, caption="Detected faces and recognition results", use_container_width=True)
 
-def show_annotated(image_bytes: bytes, results: list[dict[str, Any]], caption: str) -> None:
-    image = Image.open(io.BytesIO(image_bytes))
-    st.image(draw_boxes(image, results), caption=caption, use_container_width=True)
-
-def show_video_frames(video_bytes: bytes, detections: list[dict[str, Any]], limit: int = 8) -> None:
-    """Draw backend face boxes on sampled video frames for visible review."""
-    temp_path = None
+def refresh_count():
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".video") as handle:
-            handle.write(video_bytes)
-            temp_path = handle.name
-        cap = cv2.VideoCapture(temp_path)
-        if not cap.isOpened():
-            st.warning("Video was analyzed, but its sampled frames could not be previewed.")
-            return
-        selected = detections[:limit]
-        cols = st.columns(min(4, max(1, len(selected))))
-        for i, item in enumerate(selected):
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(item["frame"]))
-            ok, frame = cap.read()
-            if not ok:
-                continue
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            pil_image = Image.fromarray(rgb)
-            annotated = draw_boxes(pil_image, item.get("faces", []))
-            with cols[i % len(cols)]:
-                st.image(annotated, caption=f"Frame {item['frame']}", use_container_width=True)
-        cap.release()
-    finally:
-        if temp_path and os.path.exists(temp_path):
-            os.unlink(temp_path)
+        count.metric("Enrolled people", requests.get(api_base+"/gallery", timeout=4).json()["count"])
+    except (requests.RequestException, KeyError):
+        pass
 
-class LiveRecognitionProcessor(VideoProcessorBase):
-    """Calls the local API at a modest interval and draws the latest result per frame."""
-    def __init__(self, base_url: str):
-        self.base_url = base_url
-        self.last_request = 0.0
-        self.last_results: list[dict[str, Any]] = []
-        self.message = "Waiting for face detection…"
-        self.busy = False
-
-    def recv(self, frame: Any) -> Any:
-        image = frame.to_ndarray(format="bgr24")
-        now = time.monotonic()
-        if not self.busy and now - self.last_request >= 0.8:
-            self.busy = True
-            self.last_request = now
-            try:
-                ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 78])
-                if ok:
+if mode == "Gallery":
+    st.caption("People saved on this laptop")
+    try:
+        response = requests.get(api_base + "/gallery", timeout=5)
+        response.raise_for_status()
+        people = response.json()["people"]
+        if not people:
+            st.info("Open Enrol to add your first person.")
+        columns = st.columns(3)
+        for i, name in enumerate(people):
+            with columns[i % 3].container(border=True):
+                st.caption(f"PROFILE  {i+1:02d}")
+                st.text(name)
+        if len(people) > 1:
+            st.divider()
+            st.subheader("Combine duplicate entries")
+            st.caption("Use this only when two labels belong to the same person. All enrolled samples are kept.")
+            default_keep = max(people, key=lambda value: (len(value), value.casefold()))
+            keep_name = st.selectbox("Keep this name", people, index=people.index(default_keep), key="merge_keep")
+            merge_options = [name for name in people if name != keep_name]
+            merge_name = st.selectbox("Combine this entry into it", merge_options, key="merge_source")
+            confirm = st.checkbox("I confirmed both entries belong to the same person.", key="merge_confirm")
+            if st.button("Combine selected entries", type="primary", disabled=not confirm):
+                try:
                     response = requests.post(
-                        f"{self.base_url}/recognize",
-                        files={"file": ("live.jpg", encoded.tobytes(), "image/jpeg")},
-                        timeout=5,
+                        api_base + "/gallery/merge",
+                        json={"keep_name": keep_name, "merge_name": merge_name}, timeout=10,
                     )
                     payload = response.json()
-                    if response.ok:
-                        self.last_results = payload.get("results", [])
-                        self.message = payload.get("message") or ""
-                    else:
-                        self.message = str(payload.get("detail", "API request failed"))
-            except Exception as exc:
-                self.message = f"API error: {exc}"
-            finally:
-                self.busy = False
+                    if not response.ok:
+                        raise RuntimeError(payload.get("detail", "Merge failed."))
+                    st.success(f"Combined {merge_name} into {keep_name}; kept {payload['images_for_person']} photos.")
+                    st.rerun()
+                except (requests.RequestException, ValueError, RuntimeError) as error:
+                    st.error(str(error))
+    except requests.RequestException as error:
+        st.error(str(error))
 
-        for item in self.last_results:
-            x, y, w, h = map(int, item["box"])
-            color = (50, 205, 160) if item.get("matched") else (70, 100, 245)
-            cv2.rectangle(image, (x, y), (x + w, y + h), color, max(2, image.shape[1] // 350))
-            label = item.get("name", "Unknown")
-            if item.get("score") is not None:
-                label += f" {item['score']:.2f}"
-            font_scale = max(0.5, image.shape[1] / 1300)
-            cv2.putText(image, label, (x, max(24, y - 8)), cv2.FONT_HERSHEY_SIMPLEX,
-                        font_scale, color, max(1, image.shape[1] // 500), cv2.LINE_AA)
-        if not self.last_results and self.message:
-            cv2.putText(image, self.message[:70], (12, 28), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.65, (20, 40, 220), 2, cv2.LINE_AA)
-        return av.VideoFrame.from_ndarray(image, format="bgr24")
-
-gallery_tab, enroll_tab, image_tab, video_tab, camera_tab = st.tabs(
-    ["Gallery", "Enroll Me", "Image", "Video", "Live webcam"]
-)
-
-with gallery_tab:
-    st.subheader("Enrolled people")
-    try:
-        response = requests.get(f"{api_base}/gallery", timeout=8)
-        if response.ok:
-            people = response.json().get("people", [])
-            if people:
-                st.success(f"{len(people)} enrolled: " + ", ".join(people))
-            else:
-                st.info("No one enrolled yet. Open Enroll Me and capture a reference photo.")
-        else:
-            st.warning(response.json().get("detail", "Gallery unavailable; check model setup."))
-    except requests.RequestException as exc:
-        st.error(f"Could not load gallery: {exc}")
-
-with enroll_tab:
-    st.subheader("One-time setup: enroll yourself")
-    st.write("Enter your name, allow the camera, capture a clear front-facing photo, then press Enroll Me.")
-    person_name = st.text_input("Name shown on the box", value="Me", max_chars=80, key="enroll_name")
-    self_photo = st.camera_input("Capture your enrollment photo", key="self_enrollment_photo")
-    more_photos = st.file_uploader(
-        "Optional: add more photos of the same person for steadier matching",
-        type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True, key="extra_enroll_photos",
-    )
-    if st.button("Enroll Me", type="primary", disabled=not person_name or not self_photo):
-        sources = [self_photo] + (more_photos or [])
-        completed = 0
-        for photo in sources:
+if mode == "Enrol":
+    st.caption("Add 3-5 different photos with one clear face each. Use the same name for each person's photos.")
+    person_name = st.text_input("Name", max_chars=80, placeholder="Enter full name").strip()
+    consent = st.checkbox("I have permission to enrol this person.")
+    source = st.radio("Reference photos", ["Upload photos", "Use camera"], horizontal=True)
+    if source == "Use camera":
+        photo = st.camera_input("Take a reference photo")
+        enroll_photos = [photo] if photo else []
+    else:
+        enroll_photos = st.file_uploader("Reference photos", ["jpg","jpeg","png","webp"], accept_multiple_files=True)
+    if st.button("Add to gallery", type="primary", disabled=not (consent and person_name and enroll_photos)):
+        completed, errors = 0, []
+        progress = st.progress(0.0)
+        for index, photo in enumerate(enroll_photos):
             try:
-                result = post_upload("/enroll", photo, {"name": person_name.strip()})
+                result = post_upload("/enroll", photo, {"name": person_name})
                 completed += 1
-                st.write(f"Added photo {completed}; {result.get('images_for_person')} reference(s) saved for {person_name}.")
+                st.write(f"Enrolled {photo.name}: {result.get('images_for_person')} image(s) for {person_name}.")
             except (RuntimeError, ValueError) as exc:
-                st.error(str(exc))
+                errors.append(f"{photo.name}: {exc}")
+            progress.progress((index + 1) / len(enroll_photos))
         if completed:
-            st.success(f"Setup complete. Gallery has {completed} new photo(s) for {person_name}.")
-            st.info("Open Live webcam or upload an image/video. If your box still says Unknown, add 2–4 clear enrollment photos with different expressions/angles.")
+            refresh_count()
+            st.success(f"Enrolled {completed} photo(s).")
+        for message in errors:
+            st.error(message)
 
-with image_tab:
-    st.subheader("Image recognition with boxes")
+if mode == "Image":
     image_file = st.file_uploader("Choose an image", type=["jpg", "jpeg", "png", "webp"], key="image_file")
     if image_file:
+        st.image(image_file.getvalue(), caption=image_file.name, use_container_width=True)
         if st.button("Recognize image", type="primary"):
             try:
                 result = post_upload("/recognize", image_file)
                 st.metric("Faces found", result.get("faces_found", 0))
-                st.caption(f"Processing: {result.get('processing_ms', 0)} ms · threshold {result.get('threshold')}")
                 if result.get("message"):
                     st.info(result["message"])
-                show_annotated(image_file.getvalue(), result.get("results", []), "Face boxes and names")
-                st.json(result)
+                show_annotated(image_file.getvalue(), result.get("results", []))
+                with st.expander("View results"):
+                    st.json(result)
             except (RuntimeError, ValueError) as exc:
                 st.error(str(exc))
-        else:
-            st.image(image_file.getvalue(), caption=image_file.name, use_container_width=True)
 
-with video_tab:
-    st.subheader("Video recognition with sampled frame boxes")
-    st.caption("The API analyzes every configured Nth frame. The sampled frames below show the returned boxes and labels.")
+if mode == "Video":
+    st.caption("The API samples frames using its configured stride and reports processing speed.")
     video_file = st.file_uploader("Choose a video", type=["mp4", "mov", "avi", "mkv"], key="video_file")
     if video_file:
         st.video(video_file.getvalue())
         if st.button("Analyze video", type="primary"):
-            with st.spinner("Analyzing sampled frames…"):
+            with st.spinner("Analyzing sampled frames."):
                 try:
-                    video_bytes = video_file.getvalue()
                     result = post_upload("/recognize/video", video_file)
                     st.write(
-                        f"Sampled frames: {result.get('sampled_frames', 0)} · "
-                        f"Processing: {result.get('processing_seconds', 0)} sec · "
+                        f"Sampled frames: {result.get('sampled_frames', 0)} � "
+                        f"Processing: {result.get('processing_seconds', 0)} sec � "
                         f"Sampled FPS: {result.get('sampled_fps', 0)}"
                     )
-                    show_video_frames(video_bytes, result.get("results", []))
-                    st.json(result)
+                    with st.expander("View results"):
+                        st.json(result)
                 except (RuntimeError, ValueError) as exc:
                     st.error(str(exc))
 
-with camera_tab:
-    st.subheader("Live webcam")
-    st.warning("First use Enroll Me once so the system has your reference face. A face box still appears when no identity matches.")
-    if webrtc_streamer is not None:
-        st.caption("Start the stream. Face boxes and the latest identity result update on the video.")
-        webrtc_streamer(
-            key="lfw-live-recognition",
-            video_processor_factory=lambda: LiveRecognitionProcessor(api_base),
-            media_stream_constraints={"video": True, "audio": False},
-            async_processing=True,
-        )
-    else:
-        st.error("Live streaming package is unavailable. Install streamlit-webrtc, then restart this app.")
-        st.code("python -m pip install streamlit-webrtc")
-        st.caption(WEBRTC_IMPORT_ERROR or "")
-        fallback_photo = st.camera_input("Capture a webcam photo", key="fallback_live_photo")
-        if fallback_photo and st.button("Recognize this photo", key="fallback_live_recognize"):
-            try:
-                result = post_upload("/recognize", fallback_photo)
-                if result.get("message"):
-                    st.info(result["message"])
-                show_annotated(fallback_photo.getvalue(), result.get("results", []), "Captured face boxes")
-                st.json(result)
-            except (RuntimeError, ValueError) as exc:
-                st.error(str(exc))
+if mode == "Live webcam":
+    st.caption("Use the camera connected to this computer. Allow Windows camera access and close other camera apps.")
+    start_live = st.toggle("Start live recognition", key="start_live")
+    if start_live:
+        preview = st.empty()
 
-st.divider()
-st.caption(
-    "Recognition requires the trained checkpoint, config, and an enrolled reference photo. "
-    "A scratch model trained on LFW may still confuse real webcam faces; similarity is not a probability."
-)
+        @st.fragment(run_every=0.20)
+        def live_camera():
+            import cv2
+
+            camera = st.session_state.get("_face_camera")
+            if camera is None or not camera.isOpened():
+                camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+                if not camera.isOpened():
+                    camera.release()
+                    camera = cv2.VideoCapture(camera_index, cv2.CAP_ANY)
+                if not camera.isOpened():
+                    camera.release()
+                    st.session_state["_face_camera"] = None
+                    st.error("Camera did not open. Check Windows camera permission, close Camera/Zoom, then try index 1.")
+                    st.stop()
+                camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                st.session_state["_face_camera"] = camera
+                st.session_state["_face_seen"] = 0
+                st.session_state["_face_results"] = []
+            ok, frame = camera.read()
+            if not ok:
+                camera.release()
+                st.session_state["_face_camera"] = None
+                st.error("Camera opened but returned no frame. Try another camera index.")
+                st.stop()
+            seen = st.session_state.get("_face_seen", 0)
+            faces = st.session_state.get("_face_results", [])
+            if seen % skip == 0:
+                success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
+                if success:
+                    try:
+                        response = requests.post(
+                            api_base + "/recognize",
+                            files={"file": ("webcam.jpg", encoded.tobytes(), "image/jpeg")}, timeout=8,
+                        )
+                        payload = response.json()
+                        if response.ok:
+                            faces = payload.get("results", [])
+                            st.session_state["_face_results"] = faces
+                            st.session_state["_face_status"] = (
+                                f"{payload.get('faces_found', 0)} face(s) � {payload.get('processing_ms', 0)} ms/check"
+                            )
+                        else:
+                            st.session_state["_face_status"] = payload.get("detail", "Recognition request failed.")
+                    except (requests.RequestException, ValueError) as error:
+                        st.session_state["_face_status"] = f"API request failed: {error}"
+            for face in faces:
+                x, y, w, h = map(int, face["box"])
+                matched = face.get("matched", False)
+                color = (80, 210, 160) if matched else (70, 110, 245)
+                label = face.get("name", "Unknown")
+                if face.get("score") is not None:
+                    label += f"  {face['score']:.2f}"
+                cv2.rectangle(frame, (x, y), (x+w, y+h), color, 2)
+                cv2.putText(frame, label, (x, max(24, y-8)), cv2.FONT_HERSHEY_SIMPLEX, .62, color, 2)
+            st.session_state["_face_seen"] = seen + 1
+            st.caption(st.session_state.get("_face_status", "Opening webcam."))
+            # Reuse one Streamlit image slot; creating one per tick leaves stale media URLs.
+            preview.image(frame, channels="BGR", use_container_width=True, output_format="JPEG")
+
+        live_camera()
+    else:
+        camera = st.session_state.pop("_face_camera", None)
+        if camera is not None:
+            camera.release()
+        st.session_state.pop("_face_results", None)
+        st.session_state.pop("_face_seen", None)
+        st.session_state.pop("_face_status", None)
+        st.info("Turn on live recognition to show live video with face boxes and names.")
+        st.caption("For one still photo, use Image mode.")
+
