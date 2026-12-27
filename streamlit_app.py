@@ -2,14 +2,11 @@
 from __future__ import annotations
 
 import io
-import base64
 from typing import Any
 
 import requests
 import streamlit as st
-from PIL import Image, ImageDraw, ImageOps
-
-import time
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 st.set_page_config(page_title="Face Studio", layout="wide")
 st.markdown("""
@@ -51,6 +48,9 @@ with st.sidebar:
     if mode == "Live webcam":
         camera_index = st.selectbox("Camera index", [0,1,2])
         skip = st.slider("Recognize every Nth frame", 2, 4, 3)
+    if mode in ("Video", "Live webcam"):
+        strict = st.slider("Video/webcam strictness", 0.60, 0.90, 0.60, 0.01,
+                           help="This starts at the genuine-photo calibration floor. Raise it to reject more unknown faces; lower it if genuine video frames become Unknown.")
     st.caption("Local demo � Use photos with permission. Matches can be wrong.")
 
 st.markdown('<div class="kicker">FACE STUDIO &nbsp; / &nbsp; WORKSPACE</div>', unsafe_allow_html=True)
@@ -83,8 +83,51 @@ def show_annotated(image_bytes: bytes, results: list[dict[str, Any]]) -> None:
         label = item.get("name", "Unknown")
         if score is not None:
             label += f" � {score:.3f}"
-        draw.text((x + 3, max(0, y - 20)), label, fill=color, stroke_width=1, stroke_fill="white")
+        size = max(18, image.width // 28)
+        font = ImageFont.load_default(size=size)
+        draw.text((x + 3, max(0, y - size - 6)), label, font=font, fill=color,
+                  stroke_width=max(2, size // 10), stroke_fill="black")
     st.image(image, caption="Detected faces and recognition results", use_container_width=True)
+
+def steady(faces, tracks, strict):
+    """Name a face only if the same person passes in 4 of its last 5 checks."""
+    new_tracks, shown = [], []
+    for face in faces:
+        x, y, w, h = face["box"]
+        history = []
+        for (ox, oy, ow, oh), old in tracks:
+            if abs((x + w / 2) - (ox + ow / 2)) < w / 2 and abs((y + h / 2) - (oy + oh / 2)) < h / 2:
+                history = old
+                break
+        passed = face.get("matched") and face.get("score", 0) >= strict
+        history = (history + [face["name"] if passed else None])[-5:]
+        new_tracks.append((face["box"], history))
+        name = face.get("candidate")
+        ok = bool(passed) and history.count(name) >= 4
+        shown.append({**face, "matched": ok, "name": name if ok else "Unknown"})
+    return shown, new_tracks
+
+def show_video_frames(data, suffix, sampled, strict):
+    import cv2, tempfile, os
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+        handle.write(data)
+    cap = cv2.VideoCapture(handle.name)
+    tracks, names, pictures = [], {}, []
+    step = max(1, len(sampled) // 6)
+    for i, item in enumerate(sampled):
+        faces, tracks = steady(item["faces"], tracks, strict)
+        for face in faces:
+            names[face["name"]] = names.get(face["name"], 0) + 1
+        if faces and i % step == 0 and len(pictures) < 6:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, item["frame"])
+            ok, frame = cap.read()
+            if ok:
+                pictures.append((cv2.imencode(".jpg", frame)[1].tobytes(), faces))
+    cap.release()
+    os.unlink(handle.name)
+    st.write("Face detections per name:", names or "No face found")
+    for picture, faces in pictures:
+        show_annotated(picture, faces)
 
 def refresh_count():
     try:
@@ -158,20 +201,29 @@ if mode == "Enrol":
             st.error(message)
 
 if mode == "Image":
-    image_file = st.file_uploader("Choose an image", type=["jpg", "jpeg", "png", "webp"], key="image_file")
+    source = st.radio("Photo source", ["Upload photo", "Use camera"], horizontal=True)
+    if source == "Use camera":
+        image_file = st.camera_input("Take a photo")
+    else:
+        image_file = st.file_uploader("Choose an image", type=["jpg", "jpeg", "png", "webp"], key="image_file")
     if image_file:
-        st.image(image_file.getvalue(), caption=image_file.name, use_container_width=True)
-        if st.button("Recognize image", type="primary"):
-            try:
+        try:
+            with st.spinner("Recognizing."):
                 result = post_upload("/recognize", image_file)
-                st.metric("Faces found", result.get("faces_found", 0))
-                if result.get("message"):
-                    st.info(result["message"])
-                show_annotated(image_file.getvalue(), result.get("results", []))
-                with st.expander("View results"):
-                    st.json(result)
-            except (RuntimeError, ValueError) as exc:
-                st.error(str(exc))
+            if result.get("message"):
+                st.warning(result["message"])
+            for face in result.get("results", []):
+                score = face.get("score")
+                shown = "" if score is None else f" (score {score:.2f})"
+                if face.get("matched"):
+                    st.success(f"Recognized: {face['name']}{shown}")
+                else:
+                    st.error(f"Unknown: {face.get('reason')}{shown}")
+            show_annotated(image_file.getvalue(), result.get("results", []))
+            with st.expander("Details"):
+                st.json(result)
+        except (RuntimeError, ValueError, OSError) as exc:
+            st.error(str(exc))
 
 if mode == "Video":
     st.caption("The API samples frames using its configured stride and reports processing speed.")
@@ -187,19 +239,28 @@ if mode == "Video":
                         f"Processing: {result.get('processing_seconds', 0)} sec � "
                         f"Sampled FPS: {result.get('sampled_fps', 0)}"
                     )
-                    with st.expander("View results"):
+                    suffix = "." + video_file.name.rsplit(".", 1)[-1]
+                    show_video_frames(video_file.getvalue(), suffix, result.get("results", []), strict)
+                    with st.expander("Raw results"):
                         st.json(result)
                 except (RuntimeError, ValueError) as exc:
                     st.error(str(exc))
+
+if mode != "Live webcam":  # free the camera so photo capture can use it
+    old_camera = st.session_state.pop("_face_camera", None)
+    if old_camera is not None:
+        old_camera.release()
 
 if mode == "Live webcam":
     st.caption("Use the camera connected to this computer. Allow Windows camera access and close other camera apps.")
     start_live = st.toggle("Start live recognition", key="start_live")
     if start_live:
+        preview = st.empty()
         @st.fragment(run_every=0.20)
         def live_camera():
             import cv2
 
+            preview = st.empty()
             camera = st.session_state.get("_face_camera")
             if camera is None or not camera.isOpened():
                 camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
@@ -234,7 +295,8 @@ if mode == "Live webcam":
                         )
                         payload = response.json()
                         if response.ok:
-                            faces = payload.get("results", [])
+                            faces, st.session_state["_face_tracks"] = steady(
+                                payload.get("results", []), st.session_state.get("_face_tracks", []), strict)
                             st.session_state["_face_results"] = faces
                             st.session_state["_face_status"] = (
                                 f"{payload.get('faces_found', 0)} face(s) � {payload.get('processing_ms', 0)} ms/check"
@@ -254,11 +316,12 @@ if mode == "Live webcam":
                 cv2.putText(frame, label, (x, max(24, y-8)), cv2.FONT_HERSHEY_SIMPLEX, .62, color, 2)
             st.session_state["_face_seen"] = seen + 1
             st.caption(st.session_state.get("_face_status", "Opening webcam."))
-            # Inline JPEG avoids stale /media URLs during rapid fragment updates.
+            # Reuse one Streamlit image slot; creating one per tick leaves stale media URLs.
             shown, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 78])
             if shown:
+                import base64
                 image_data = base64.b64encode(jpeg.tobytes()).decode("ascii")
-                st.markdown(
+                preview.markdown(
                     f'<img src="data:image/jpeg;base64,{image_data}" '
                     'style="width:100%;height:auto;border-radius:12px;" />',
                     unsafe_allow_html=True,
@@ -272,6 +335,7 @@ if mode == "Live webcam":
         st.session_state.pop("_face_results", None)
         st.session_state.pop("_face_seen", None)
         st.session_state.pop("_face_status", None)
+        st.session_state.pop("_face_tracks", None)
         st.info("Turn on live recognition to show live video with face boxes and names.")
         st.caption("For one still photo, use Image mode.")
 
