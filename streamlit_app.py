@@ -7,13 +7,21 @@ import tempfile
 import time
 from typing import Any
 
-import av
 import cv2
 import numpy as np
 import requests
 import streamlit as st
 from PIL import Image, ImageDraw
-from streamlit_webrtc import VideoProcessorBase, webrtc_streamer
+
+try:
+    import av
+    from streamlit_webrtc import VideoProcessorBase, webrtc_streamer
+    WEBRTC_IMPORT_ERROR = None
+except ImportError as exc:
+    av = None
+    VideoProcessorBase = object
+    webrtc_streamer = None
+    WEBRTC_IMPORT_ERROR = str(exc)
 
 st.set_page_config(page_title="LFW Face Recognition", page_icon="👤", layout="wide")
 st.title("LFW Scratch CNN Face Recognition")
@@ -113,7 +121,7 @@ class LiveRecognitionProcessor(VideoProcessorBase):
         self.message = "Waiting for face detection…"
         self.busy = False
 
-    def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
+    def recv(self, frame: Any) -> Any:
         image = frame.to_ndarray(format="bgr24")
         now = time.monotonic()
         if not self.busy and now - self.last_request >= 0.8:
@@ -236,14 +244,29 @@ with video_tab:
 
 with camera_tab:
     st.subheader("Live webcam")
-    st.caption("Start the stream. Face boxes and the latest identity result update on the video.")
-    st.warning("First use Enroll Me once so the system has your reference face. The box still appears when no identity matches.")
-    webrtc_streamer(
-        key="lfw-live-recognition",
-        video_processor_factory=lambda: LiveRecognitionProcessor(api_base),
-        media_stream_constraints={"video": True, "audio": False},
-        async_processing=True,
-    )
+    st.warning("First use Enroll Me once so the system has your reference face. A face box still appears when no identity matches.")
+    if webrtc_streamer is not None:
+        st.caption("Start the stream. Face boxes and the latest identity result update on the video.")
+        webrtc_streamer(
+            key="lfw-live-recognition",
+            video_processor_factory=lambda: LiveRecognitionProcessor(api_base),
+            media_stream_constraints={"video": True, "audio": False},
+            async_processing=True,
+        )
+    else:
+        st.error("Live streaming package is unavailable. Install streamlit-webrtc, then restart this app.")
+        st.code("python -m pip install streamlit-webrtc")
+        st.caption(WEBRTC_IMPORT_ERROR or "")
+        fallback_photo = st.camera_input("Capture a webcam photo", key="fallback_live_photo")
+        if fallback_photo and st.button("Recognize this photo", key="fallback_live_recognize"):
+            try:
+                result = post_upload("/recognize", fallback_photo)
+                if result.get("message"):
+                    st.info(result["message"])
+                show_annotated(fallback_photo.getvalue(), result.get("results", []), "Captured face boxes")
+                st.json(result)
+            except (RuntimeError, ValueError) as exc:
+                st.error(str(exc))
 
 st.divider()
 st.caption(
