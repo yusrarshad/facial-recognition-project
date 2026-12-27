@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import base64
 from typing import Any
 
 import requests
@@ -195,8 +196,6 @@ if mode == "Live webcam":
     st.caption("Use the camera connected to this computer. Allow Windows camera access and close other camera apps.")
     start_live = st.toggle("Start live recognition", key="start_live")
     if start_live:
-        preview = st.empty()
-
         @st.fragment(run_every=0.20)
         def live_camera():
             import cv2
@@ -255,8 +254,15 @@ if mode == "Live webcam":
                 cv2.putText(frame, label, (x, max(24, y-8)), cv2.FONT_HERSHEY_SIMPLEX, .62, color, 2)
             st.session_state["_face_seen"] = seen + 1
             st.caption(st.session_state.get("_face_status", "Opening webcam."))
-            # Reuse one Streamlit image slot; creating one per tick leaves stale media URLs.
-            preview.image(frame, channels="BGR", use_container_width=True, output_format="JPEG")
+            # Inline JPEG avoids stale /media URLs during rapid fragment updates.
+            shown, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 78])
+            if shown:
+                image_data = base64.b64encode(jpeg.tobytes()).decode("ascii")
+                st.markdown(
+                    f'<img src="data:image/jpeg;base64,{image_data}" '
+                    'style="width:100%;height:auto;border-radius:12px;" />',
+                    unsafe_allow_html=True,
+                )
 
         live_camera()
     else:
