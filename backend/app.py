@@ -1,7 +1,7 @@
 """Local FastAPI service for the scratch CNN face embedding model.
 
 The recognition model is never downloaded by this service. Copy the trained
-checkpoint and config.json from Colab into models/ before using inference.
+checkpoint and optional config.json from Colab into models/ before using inference.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 
 try:
@@ -28,7 +29,7 @@ except ImportError:  # supports: uvicorn app:app from backend/
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = Path(os.getenv("FACE_MODEL_PATH", ROOT / "models" / "best_face_model.pth"))
 CONFIG_PATH = Path(os.getenv("FACE_CONFIG_PATH", ROOT / "models" / "config.json"))
-GALLERY_PATH = Path(os.getenv("FACE_GALLERY_PATH", ROOT / "models" / "gallery.json"))
+GALLERY_PATH = Path(os.getenv("FACE_GALLERY_PATH", ROOT / "models" / "gallery_v2.json"))
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_VIDEO_BYTES = 50 * 1024 * 1024
 MAX_VIDEO_FRAMES = 300
@@ -73,7 +74,7 @@ def _load_artifacts() -> None:
         input_height, input_width = int(shape[0]), int(shape[1])
         train_mean = float(checkpoint.get("train_mean", cfg.get("train_mean", 0.5)))
         train_std = float(checkpoint.get("train_std", cfg.get("train_std", 0.25)))
-        recognition_threshold = float(cfg.get("selected_threshold", 0.5))
+        recognition_threshold = float(cfg.get("identification_threshold", 0.5))
         model = FaceEmbeddingNet(int(cfg.get("embedding_dim", 128)), len(class_ids)).to(device)
         model.load_state_dict(checkpoint["model_state_dict"])
         model.eval()
@@ -127,39 +128,43 @@ def _embed_crop(image: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray
     net = _require_model()
     x, y, w, h = box
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    crop = gray[max(0, y):y+h, max(0, x):x+w]
-    if crop.size == 0:
-        raise HTTPException(status_code=422, detail="Detected face crop is empty.")
+    # Preserve face proportions when converting a square detection to 62 x 47.
+    height = round(w * input_height / input_width)
+    top = y + (h - height) // 2
+    bottom = top + height
+    crop = gray[max(0, top):bottom, x:x+w]
+    crop = cv2.copyMakeBorder(crop, max(0, -top), max(0, bottom-gray.shape[0]),
+                              0, 0, cv2.BORDER_REPLICATE)
     crop = cv2.resize(crop, (input_width, input_height), interpolation=cv2.INTER_AREA)
-    arr = crop.astype(np.float32) / 255.0
-    arr = (arr - train_mean) / max(train_std, 1e-6)
-    tensor = torch.from_numpy(arr)[None, None].to(device)
+    # Average the original and mirrored views for webcam orientation changes.
+    views = np.stack([crop, np.fliplr(crop)]).astype(np.float32) / 255.0
+    views = (views - train_mean) / max(train_std, 1e-6)
     with torch.inference_mode():
-        embedding = net(tensor)[0].detach().cpu().numpy()
-    return embedding.astype(float)
-
-
-def _gallery_centroids() -> dict[str, np.ndarray]:
-    result = {}
-    for name, vectors in gallery.items():
-        if vectors:
-            centroid = np.asarray(vectors, dtype=np.float32).mean(axis=0)
-            centroid /= max(float(np.linalg.norm(centroid)), 1e-12)
-            result[name] = centroid
-    return result
+        features = net(torch.from_numpy(views)[:, None].to(device))
+        return F.normalize(features.mean(0), dim=0).cpu().numpy().astype(float)
 
 
 def _match(embedding: np.ndarray) -> dict[str, Any]:
-    centroids = _gallery_centroids()
-    if not centroids:
-        return {"name": "Unknown", "score": None, "matched": False}
-    names = list(centroids)
-    scores = np.asarray([np.dot(embedding, centroids[n]) for n in names])
-    index = int(scores.argmax())
-    score = float(scores[index])
-    matched = score >= recognition_threshold
-    return {"name": names[index] if matched else "Unknown",
-            "candidate": names[index], "score": score, "matched": matched}
+    # Give each identity one score, using its two closest photos if available.
+    scores = []
+    for name, vectors in gallery.items():
+        if vectors:
+            similarities = np.asarray(vectors) @ embedding
+            scores.append((float(np.mean(np.sort(similarities)[-2:])), name))
+    if not scores:
+        return {"name": "Unknown", "score": None, "matched": False, "reason": "Empty gallery"}
+    scores.sort(reverse=True)
+    score, name = scores[0]
+    runner_score, runner_name = scores[1] if len(scores) > 1 else (None, None)
+    margin = score - runner_score if runner_score is not None else None
+    reason = None
+    if score < recognition_threshold:
+        reason = "Below similarity threshold"
+    elif margin is not None and margin < 0.05:
+        reason = "Two identities scored too closely"
+    return {"name": name if reason is None else "Unknown", "score": score,
+            "matched": reason is None, "reason": reason,
+            "candidate": name, "runner_up": runner_name, "margin": margin}
 
 
 def _persist_gallery() -> None:
@@ -187,6 +192,35 @@ def list_gallery() -> dict[str, Any]:
     return {"people": sorted(gallery), "count": len(gallery)}
 
 
+class MergeRequest(BaseModel):
+    keep_name: str
+    merge_name: str
+
+
+@app.post("/gallery/merge")
+def merge_gallery_identities(request: MergeRequest) -> dict[str, Any]:
+    """Combine two confirmed duplicate labels while preserving their embeddings."""
+    _require_model()
+    keep = next((n for n in gallery if n.casefold() == request.keep_name.strip().casefold()), None)
+    merge = next((n for n in gallery if n.casefold() == request.merge_name.strip().casefold()), None)
+    if keep is None or merge is None:
+        raise HTTPException(status_code=404, detail="One of the selected gallery names no longer exists.")
+    if keep == merge:
+        raise HTTPException(status_code=422, detail="Choose two different gallery names.")
+    merged_vectors = gallery[keep] + gallery[merge]
+    if not merged_vectors:
+        raise HTTPException(status_code=422, detail="The selected gallery entries contain no embeddings.")
+    # Back up the local private gallery before changing it. This file stays ignored by Git.
+    if GALLERY_PATH.exists():
+        backup = GALLERY_PATH.with_name(f"{GALLERY_PATH.stem}.before-merge-{int(time.time())}.json")
+        backup.write_bytes(GALLERY_PATH.read_bytes())
+    gallery[keep] = merged_vectors
+    del gallery[merge]
+    _persist_gallery()
+    return {"kept": keep, "merged": merge, "images_for_person": len(merged_vectors),
+            "people_remaining": len(gallery)}
+
+
 @app.post("/enroll")
 async def enroll(name: str = Form(...), file: UploadFile = File(...)) -> dict[str, Any]:
     _require_model()
@@ -197,9 +231,22 @@ async def enroll(name: str = Form(...), file: UploadFile = File(...)) -> dict[st
     boxes = _find_faces(image)
     if not boxes:
         raise HTTPException(status_code=422, detail="No face detected; try a clear, front-facing image.")
-    box = max(boxes, key=lambda item: item[2] * item[3])
-    embedding = _embed_crop(image, box).tolist()
-    gallery.setdefault(name, []).append(embedding)
+    if len(boxes) != 1:
+        raise HTTPException(422, "Multiple faces detected. Use a solo photo.")
+    box = boxes[0]
+    if box[2] < 60:
+        raise HTTPException(422, "Face too small. Move closer to the camera.")
+    if name.casefold() == "unknown":
+        raise HTTPException(422, "Please choose another name.")
+    name = next((key for key in gallery if key.casefold() == name.casefold()), name)
+    embedding = _embed_crop(image, box)
+    if gallery.get(name):
+        similarities = np.asarray(gallery[name]) @ embedding
+        if similarities.max() > 0.99999:
+            raise HTTPException(422, "Already enrolled. Try a different photo.")
+        if similarities.max() < 0.35:
+            raise HTTPException(422, "Inconsistent sample. Check the name and retry in good light.")
+    gallery.setdefault(name, []).append(embedding.tolist())
     _persist_gallery()
     return {"enrolled": name, "images_for_person": len(gallery[name]), "face_box": box}
 
@@ -253,3 +300,4 @@ async def recognize_video(file: UploadFile = File(...)) -> dict[str, Any]:
     finally:
         if temp_path and os.path.exists(temp_path):
             os.unlink(temp_path)
+
